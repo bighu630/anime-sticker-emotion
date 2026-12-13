@@ -1,0 +1,8 @@
+data/images/*
+data/labels/*
+!data/*/.gitkeep
+.venv/
+__pycache__/
+*.pyc
+.env
+runs/
