@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>表情包情绪标注</title>
+<style>
+  :root{
+    --bg:#111315; --panel:#181b1e; --line:#2a2f34; --txt:#e6e8ea; --dim:#8a9299;
+    --accent:#4a9eff; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:14px/1.45 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  header{position:sticky;top:0;z-index:9;background:#0d0f11;border-bottom:1px solid var(--line);
+         padding:8px 14px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .bar{flex:1;min-width:160px;height:6px;background:#23282d;border-radius:3px;overflow:hidden}
+  .bar > i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}
+  .stat{color:var(--dim);font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap}
+  .stat b{color:var(--txt)}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 430px;gap:16px;padding:16px;max-width:1500px;margin:0 auto}
+  @media(max-width:980px){main{grid-template-columns:1fr}}
+  .stage{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+         display:flex;flex-direction:column;align-items:center;justify-content:center;
+         min-height:420px;padding:14px;position:relative}
+  .stage img{max-width:100%;max-height:70vh;image-rendering:auto;border-radius:6px;background:#000}
+  .meta{position:absolute;left:10px;bottom:8px;color:#5d666e;font-size:11px;font-family:ui-monospace,monospace}
+  .side{display:flex;flex-direction:column;gap:10px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .card h3{margin:0 0 8px;font-size:12px;color:var(--dim);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+  .row{display:flex;align-items:center;gap:6px}
+  .toggle{padding:7px 12px;border-radius:7px;border:1px solid var(--line);background:#20252a;
+          color:var(--dim);cursor:pointer;font-size:13px;user-select:none}
+  .toggle.on{background:rgba(74,158,255,.16);border-color:var(--accent);color:#cfe6ff}
+  .toggle.warn.on{background:rgba(210,153,34,.16);border-color:var(--warn);color:#ffe0a3}
+  .label-line{display:flex;align-items:center;gap:6px;padding:3px;border-radius:8px}
+  .label-line.active{background:rgba(74,158,255,.09);outline:1px solid rgba(74,158,255,.35)}
+  .lname{width:92px;flex:none;font-size:13px;cursor:pointer;color:var(--dim)}
+  .label-line.active .lname{color:var(--txt);font-weight:600}
+  .lv{flex:1;padding:7px 0;text-align:center;border-radius:6px;border:1px solid var(--line);
+      background:#1e2328;color:#98a1a8;cursor:pointer;font-size:12px;font-variant-numeric:tabular-nums}
+  .lv:hover{border-color:#3d4650;color:#cfd6dc}
+  .lv.on{background:var(--accent);border-color:var(--accent);color:#07131f;font-weight:700}
+  .lv.zero.on{background:#39424b;border-color:#4a5560;color:#e6e8ea}
+  .hint{color:#5d666e;font-size:11px;margin-top:6px}
+  kbd{background:#22282d;border:1px solid #333c44;border-bottom-width:2px;border-radius:4px;
+      padding:0 5px;font-size:11px;font-family:ui-monospace,monospace;color:#aab3ba}
+  input[type=text]{width:100%;background:#14181b;border:1px solid var(--line);border-radius:7px;
+                   color:var(--txt);padding:8px 10px;font:inherit}
+  input[type=text]:focus{outline:none;border-color:var(--accent)}
+  .actions{display:flex;gap:8px}
+  button.act{flex:1;padding:10px;border-radius:8px;border:1px solid var(--line);background:#20252a;
+             color:var(--txt);cursor:pointer;font:inherit}
+  button.act.primary{background:var(--accent);border-color:var(--accent);color:#07131f;font-weight:700}
+  button.act:hover{filter:brightness(1.1)}
+  .pill{font-size:11px;padding:2px 7px;border-radius:99px;background:#232a30;color:var(--dim)}
+  .pill.ok{background:rgba(63,185,80,.15);color:#7ee08a}
+  .pill.bad{background:rgba(248,81,73,.15);color:#ff9d96}
+  #toast{position:fixed;right:16px;bottom:16px;background:#1d2227;border:1px solid var(--line);
+         color:var(--txt);padding:10px 14px;border-radius:8px;opacity:0;transform:translateY(8px);
+         transition:.2s;pointer-events:none;max-width:320px;font-size:13px}
+  #toast.show{opacity:1;transform:translateY(0)}
+  #toast.err{border-color:var(--bad);color:#ffb4ae}
+  .empty{padding:40px;text-align:center;color:var(--dim)}
+  details summary{cursor:pointer;color:var(--dim);font-size:12px}
+  .rubric{font-size:12px;color:#9aa3aa;margin-top:8px;line-height:1.6}
+  .rubric b{color:#cfd6dc}
+
+  /* 打分规则区 */
+  .rules{max-width:1500px;margin:0 auto;padding:0 16px 48px}
+  .rules h2{font-size:15px;margin:8px 0 6px;padding-top:18px;border-top:1px solid var(--line);
+            letter-spacing:.02em}
+  .rules .lead{margin:0 0 14px;color:#9aa3aa;font-size:13px;max-width:900px;line-height:1.65}
+  .rule-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(580px,1fr));gap:12px}
+  .rule-card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .rule-card.foot{grid-column:1/-1;margin-top:12px;border-color:#3a3020;background:#1b1813}
+  .rule-card h3{margin:0 0 9px;font-size:13px;color:#cfd6dc;font-weight:600}
+  .rule-card table{width:100%;border-collapse:collapse;font-size:13px}
+  .rule-card th{text-align:left;color:#8f979e;font-weight:600;padding:6px 8px;
+                border-bottom:1px solid var(--line);font-size:12px}
+  .rule-card td{padding:7px 8px;border-bottom:1px solid #23282d;color:#c4ccd3;
+                vertical-align:top;line-height:1.75}
+  .rule-card td:first-child{color:#dfe4e8;white-space:nowrap}
+  .rule-card tr:last-child td{border-bottom:none}
+  .rule-card b{color:#e6e8ea}
+  .rule-card .note{margin:9px 0 0;font-size:12px;color:#8b939a;line-height:1.65}
+  .rule-card ol{margin:0;padding-left:20px;font-size:12px;color:#b9c1c8;line-height:1.8}
+</style>
+</head>
+<body>
+<header>
+  <span class="stat">进度 <b id="s-done">0</b>/<b id="s-total">0</b></span>
+  <div class="bar"><i id="s-bar"></i></div>
+  <span class="stat">有情绪 <b id="s-yes">0</b> · 无情绪 <b id="s-no">0</b> · 跳过 <b id="s-skip">0</b></span>
+  <span class="stat">平均 <b id="s-avg">0</b>s/张</span>
+  <a class="toggle" id="btn-export" href="#" style="text-decoration:none">导出 JSONL</a>
+</header>
+
+<main>
+  <section class="stage" id="stage">
+    <div class="empty" id="empty">加载中…</div>
+    <img id="img" alt="" style="display:none">
+    <div class="meta" id="meta"></div>
+  </section>
+
+  <section class="side">
+    <div class="card">
+      <h3>有无情绪 <kbd>H</kbd></h3>
+      <div class="row">
+        <div class="toggle" id="t-has" style="flex:1;text-align:center">有情绪</div>
+        <div class="toggle warn" id="t-ambiguous" style="flex:1;text-align:center">说不清 (A)</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>6 类分数 · 五档 <span class="hint" style="text-transform:none;letter-spacing:0">当前类：<b id="cur-label">joy</b></span></h3>
+      <div id="labels"></div>
+      <div class="hint">
+        <kbd>1</kbd>–<kbd>5</kbd> 打档 (0/25/50/75/100) · <kbd>↑</kbd><kbd>↓</kbd> 换类 ·
+        <kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd><kbd>T</kbd><kbd>Y</kbd> 直选
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>语用立场 <kbd>6</kbd><kbd>7</kbd><kbd>8</kbd></h3>
+      <div class="row" id="stance">
+        <div class="toggle" data-v="sincere" style="flex:1;text-align:center">真诚</div>
+        <div class="toggle" data-v="ironic" style="flex:1;text-align:center">反讽</div>
+        <div class="toggle" data-v="uncertain" style="flex:1;text-align:center">不确定</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>备注 <kbd>N</kbd></h3>
+      <input type="text" id="notes" placeholder="图文冲突 / 多角色 / 6 类装不下（如「害羞」「无语」）">
+    </div>
+
+    <div class="actions">
+      <button class="act" id="btn-skip">跳过 <kbd>S</kbd></button>
+      <button class="act" id="btn-prev">上一张 <kbd>Z</kbd></button>
+      <button class="act primary" id="btn-next">保存并下一张 <kbd>␣</kbd></button>
+    </div>
+  </section>
+</main>
+
+<section class="rules">
+  <h2>打分规则</h2>
+  <p class="lead">
+    只判断「这张图按本规范表达了什么」，不推断发送者/角色的真实情绪，也不评价发送者是否选对了图。
+    你的任务是执行规范，不是共情，也不是猜作者意图。
+  </p>
+
+  <div class="rule-grid">
+    <div class="rule-card">
+      <h3>一、6 个标签（闭集，不得自造）</h3>
+      <table>
+        <tr><th style="width:96px">标签</th><th>含义</th><th>动漫中的典型线索</th></tr>
+        <tr><td>joy 喜悦</td><td>愉悦、开心、觉得好笑、兴奋</td><td>嘴角上扬、眼角弯起、露齿笑、腮红、星星眼/心形眼、跳跃、比心、彩色气泡</td></tr>
+        <tr><td>sadness 悲伤</td><td>难过、失落、委屈、感动到哭</td><td>嘴角下垂、眼神低垂、流泪/瀑布泪、低头、抱膝、阴影线、灰化、雨天背景</td></tr>
+        <tr><td>anger 愤怒</td><td>生气、烦躁、被冒犯</td><td>皱眉、瞪眼、咬牙、💢、青筋、火焰背景、握拳</td></tr>
+        <tr><td>fear 恐惧</td><td>害怕、紧张、惊恐</td><td>瞳孔缩小、冷汗、发抖、脸色发青、后退、护头、逃跑姿态、震动线</td></tr>
+        <tr><td>disgust 厌恶</td><td>嫌弃、恶心、鄙视</td><td>皱鼻、嘴角下撇、半月眼/死鱼眼、推开手势、呕吐、绿色调</td></tr>
+        <tr><td>surprise 惊奇</td><td>意外、震惊、没想到</td><td>睁大眼、张嘴、身体后仰、惊叹号/问号、眼球突出、下巴掉落</td></tr>
+      </table>
+      <p class="note">
+        以上线索是「常见约定」，不是硬规则。同一符号可以多义——脸红可能是害羞、心动、愤怒或醉酒。
+        符号要当作情绪修饰符看：同一张笑脸加汗滴，就从「开心」变成「尴尬」。
+      </p>
+    </div>
+
+    <div class="rule-card">
+      <h3>二、五档锚点（分数 = 该情绪在画面里的证据强度）</h3>
+      <table>
+        <tr><th style="width:56px">分</th><th>通用含义</th></tr>
+        <tr><td>0</td><td>没有任何该情绪的线索。<b>0 是合法且最常见的值</b>，不要为了「分数好看」给无关的类塞分。</td></tr>
+        <tr><td>25</td><td>轻微或局部：单侧嘴角微扬、眉间微皱、眼神微动。可能是礼貌性或边缘表达。</td></tr>
+        <tr><td>50</td><td>明确，一眼可读：露齿笑、流泪、瞪眼咬牙、睁大眼张嘴。</td></tr>
+        <tr><td>75</td><td>强烈：大笑、瀑布泪、💢/青筋、冷汗、惊叹号、握拳、跳跃。</td></tr>
+        <tr><td>100</td><td>夸张或符号化：全屏阴影线、星星眼、爆炸线、角色变形、全屏震动线。</td></tr>
+      </table>
+      <p class="note">
+        分数<b>不是概率</b>，也<b>不是占比</b>：6 个分数<b>不要求和为 100</b>，各自独立。
+        「80 的 joy + 70 的 sadness」是合法的（感动）。反过来，6 类都打 25–50 的「糊状输出」是最坏结果。
+        只有存在<b>可指认的视觉证据</b>时才给分；一张纯生气的图，通常 anger 高、其余 5 个都是 0。
+      </p>
+    </div>
+
+    <div class="rule-card">
+      <h3>三、边界规则（最容易打不一致的地方）</h3>
+      <table>
+        <tr><th style="width:150px">容易混的两类</th><th>怎么分</th></tr>
+        <tr><td>surprise vs fear</td><td>看有没有「威胁评估」。fear = 负效价 + 回避/僵硬；surprise = 中性、短暂、定向注意。两者可并存：惊恐 = fear + surprise。</td></tr>
+        <tr><td>disgust vs anger</td><td>disgust 指向「令人作呕/劣等」的对象；anger 指向「阻碍目标/冒犯」的对象。半月眼 + 嫌弃 → disgust；瞪眼 + 青筋 → anger。</td></tr>
+        <tr><td>joy vs 无情绪</td><td>joy 需要眼部参与或其它正向线索（眼角弯、腮红、上扬姿态）。只有嘴角微扬、无眼部参与 → joy 25，<b>仍算有情绪</b>；完全无表情的立绘 → 无情绪。</td></tr>
+        <tr><td>sadness vs 无情绪</td><td>有泪、阴影线、低头、抱膝才给 sadness；只是「没有表情」→ 无情绪。</td></tr>
+        <tr><td>surprise vs 无情绪</td><td>必须有「意外」线索（睁大眼、张嘴、惊叹号）；只是呆滞 → 无情绪，或勾「说不清」。</td></tr>
+        <tr><td>多角色冲突</td><td>以画面主体/最显著角色为准；多个角色情绪冲突时取最显著者，备注说明。<b>不要取平均</b>——平均会造出不存在的混合情绪。</td></tr>
+      </table>
+      <p class="note">
+        常见组合：感动 = joy + sadness 都高；笑哭 = joy + surprise 都高；惊恐 = fear + surprise 都高；
+        恼羞成怒 = anger（可带低分 fear），备注写「羞耻无对应标签」。
+      </p>
+    </div>
+
+    <div class="rule-card">
+      <h3>四、「无情绪」的 5 条判据</h3>
+      <ol>
+        <li>纯文字图：只有文字排版，没有角色表情。</li>
+        <li>物体、风景、食物、信息图、截图。</li>
+        <li>有角色但无面部、无任何情绪符号（纯姿势/构图/背身）。</li>
+        <li>有面部但完全中性：无表情、无情绪修饰符、无动作张力。</li>
+        <li>画质太差或遮挡严重到无法判断 → 无情绪 + 勾「说不清」（或直接跳过）。</li>
+      </ol>
+      <p class="note">
+        判为无情绪后，6 个分数全部归 0（系统会强制清零）。
+        「无情绪」不是第 7 个可打分的标签，所以不存在「中性 60 分」这种输出。
+      </p>
+    </div>
+
+    <div class="rule-card">
+      <h3>五、6 类装不下的 ACG 高频情绪</h3>
+      <table>
+        <tr><th style="width:120px">原词</th><th>v1 处理方式</th></tr>
+        <tr><td>害羞 / 尴尬</td><td>没有合适映射，别硬塞 joy。选最近标签 + 勾「说不清」+ 备注写「害羞」。</td></tr>
+        <tr><td>无语 / 嫌弃</td><td>disgust 25–50 + anger 25。</td></tr>
+        <tr><td>嘲讽 / 阴阳怪气</td><td>disgust + anger 低分，stance 选<b>反讽</b>，备注写原词。</td></tr>
+        <tr><td>得意 / 自豪</td><td>joy 25–50，备注写「得意」。</td></tr>
+        <tr><td>期待 / 心动</td><td>joy 25–50 + surprise 25。</td></tr>
+        <tr><td>疲惫 / 麻木</td><td>无情绪，或 sadness 25。</td></tr>
+        <tr><td>爱意 / 比心</td><td>joy 25–50，备注写「爱意」。</td></tr>
+      </table>
+      <p class="note">
+        凡是「6 类装不下」的图，<b>一定要勾「说不清」并在备注写原始情绪词</b>。
+        这个比例（uncovered_rate）是决定 v2 要不要加标签的唯一依据，漏记就等于白标。
+      </p>
+    </div>
+
+    <div class="rule-card">
+      <h3>六、语用立场 stance（必填）</h3>
+      <table>
+        <tr><th style="width:96px">取值</th><th>含义与处理</th></tr>
+        <tr><td>真诚</td><td>表达与字面一致，角色真心大笑。正常打分。</td></tr>
+        <tr><td>反讽</td><td>反讽、阴阳怪气、反差：微笑 + 骂人、可爱角色 + 凶狠台词。仍给<b>表面情绪</b>打分，但备注写「反讽」，下游不会把 joy 当正向意图。</td></tr>
+        <tr><td>不确定</td><td>无法判断语用立场（表情模糊、图文关系不明）。同时把「说不清」也勾上。</td></tr>
+      </table>
+      <p class="note">
+        没有 stance，「微笑着骂人」会被稳定判成 joy 高分，这在推荐/回复场景是灾难。
+        「反讽」与「说不清」不是一回事：前者指语用立场不明，后者指整体判断不可靠（模糊、遮挡、多角色）。
+      </p>
+    </div>
+  </div>
+
+  <div class="rule-card foot">
+    <h3>七、本批次的分层缺口（提醒，不是规则）</h3>
+    <p class="note">
+      tg-20261213 这 47 张里，明显能判的情绪只有：惊奇 9、喜悦 5、无语/厌恶 5，<b>悲伤 0、愤怒 0</b>，
+      纯文字图 0，带字反讽约 0。而 4 个来源群里 64% 来自同一个群。
+      这批数据只能当「批次 1」，补样要专门去收：哭/委屈、怒、嫌弃、带字反讽、纯文字图。
+    </p>
+  </div>
+</section>
+
+<div id="toast"></div>
+
+<script>
+const LABELS = ["joy","sadness","anger","fear","disgust","surprise"];
+const LABEL_CN = {joy:"joy 喜悦",sadness:"sadness 悲伤",anger:"anger 愤怒",
+                  fear:"fear 恐惧",disgust:"disgust 厌恶",surprise:"surprise 惊奇"};
+const LEVELS = [0,25,50,75,100];
+const ANNOTATOR = new URLSearchParams(location.search).get("annotator") || "bighu";
+
+let state = null;      // {item, has_emotion, scores, stance, ambiguous, notes, activeLabel, t0, dirty, savedAt}
+let curId = 0;
+let history = [];      // 已标注过的 id，用于 Z 回退
+let toastTimer = null;
+
+const $ = s => document.querySelector(s);
+
+/* ---------------- 渲染 ---------------- */
+function buildLabels(){
+  const box = $("#labels");
+  box.innerHTML = "";
+  LABELS.forEach((k,i) => {
+    const line = document.createElement("div");
+    line.className = "label-line";
+    line.dataset.label = k;
+    line.innerHTML = `<div class="lname" data-i="${i}">${LABEL_CN[k]}</div>` +
+      LEVELS.map((v,j) => `<div class="lv${v===0?' zero':''}" data-v="${v}" data-j="${j+1}">${v}</div>`).join("");
+    line.querySelector(".lname").onclick = () => setActive(k);
+    line.querySelectorAll(".lv").forEach(el => el.onclick = () => {
+      setActive(k); setScore(k, Number(el.dataset.v));
+    });
+    box.appendChild(line);
+  });
+}
+
+function render(){
+  if(!state){ return; }
+  const it = state.item;
+  $("#empty").style.display = "none";
+  const img = $("#img");
+  img.style.display = "block";
+  img.src = `/api/image/${it.id}?t=${Date.now()}`;
+  $("#meta").textContent = `#${it.id} · ${it.batch||""} · ${it.width||"?"}×${it.height||"?"}${it.is_video?" · 视频(首帧)":""}`;
+
+  // has_emotion
+  const has = state.has_emotion;
+  $("#t-has").classList.toggle("on", has);
+  $("#t-has").textContent = has ? "有情绪 (H)" : "无情绪 (H)";
+  $("#t-ambiguous").classList.toggle("on", state.ambiguous);
+
+  // labels
+  document.querySelectorAll(".label-line").forEach(line => {
+    const k = line.dataset.label;
+    line.classList.toggle("active", k === state.activeLabel);
+    line.querySelectorAll(".lv").forEach(el => {
+      el.classList.toggle("on", Number(el.dataset.v) === state.scores[k]);
+    });
+    line.style.opacity = has ? 1 : .35;
+    line.querySelectorAll(".lv").forEach(el => el.style.pointerEvents = has ? "auto" : "none");
+  });
+  $("#cur-label").textContent = state.activeLabel;
+
+  // stance
+  document.querySelectorAll("#stance .toggle").forEach(el =>
+    el.classList.toggle("on", el.dataset.v === state.stance));
+
+  if(document.activeElement !== $("#notes")) $("#notes").value = state.notes || "";
+  $("#btn-export").href = `/api/export?annotator=${encodeURIComponent(ANNOTATOR)}`;
+}
+
+/* ---------------- 状态操作 ---------------- */
+function setActive(k){ state.activeLabel = k; render(); }
+
+function setScore(k,v){
+  if(!state.has_emotion){ toast("先切成「有情绪」", true); return; }
+  state.scores[k] = v;
+  state.dirty = true;
+  render(); scheduleSave();
+}
+
+function toggleHas(){
+  state.has_emotion = !state.has_emotion;
+  if(!state.has_emotion){ LABELS.forEach(k => state.scores[k] = 0); }
+  state.dirty = true; render(); scheduleSave();
+}
+
+function toggleAmbiguous(){ state.ambiguous = !state.ambiguous; state.dirty = true; render(); scheduleSave(); }
+function setStance(v){ state.stance = v; state.dirty = true; render(); scheduleSave(); }
+
+/* ---------------- 草稿 & 保存 ---------------- */
+function draftKey(id){ return `sticker-label-draft-${ANNOTATOR}-${id}`; }
+
+function saveDraft(){
+  if(!state) return;
+  localStorage.setItem(draftKey(state.item.id), JSON.stringify({
+    has_emotion: state.has_emotion, scores: state.scores, stance: state.stance,
+    ambiguous: state.ambiguous, notes: state.notes, ts: Date.now()
+  }));
+}
+
+function loadDraft(id){
+  try{ return JSON.parse(localStorage.getItem(draftKey(id)) || "null"); }catch(e){ return null; }
+}
+
+function clearDraft(id){ localStorage.removeItem(draftKey(id)); }
+
+let saveTimer = null;
+function scheduleSave(){ saveDraft(); clearTimeout(saveTimer); saveTimer = setTimeout(() => postLabel(false), 900); }
+
+function isComplete(){
+  if(!state.has_emotion) return true;
+  return Math.max(...LABELS.map(k => state.scores[k])) >= 25;
+}
+
+async function postLabel(force){
+  if(!state) return true;
+  if(!isComplete() && !force){ return false; }
+  const dwell = Date.now() - state.t0;
+  const body = {
+    annotator: ANNOTATOR,
+    image_id: state.item.id,
+    has_emotion: state.has_emotion,
+    scores: state.scores,
+    stance: state.stance,
+    ambiguous: state.ambiguous,
+    notes: state.notes,
+    dwell_ms: Math.min(dwell, 600000)
+  };
+  try{
+    const r = await fetch("/api/label", {method:"POST", headers:{"Content-Type":"application/json"},
+                                          body: JSON.stringify(body)});
+    if(!r.ok){ toast("保存失败：" + (await r.text()).slice(0,120), true); return false; }
+    state.t0 = Date.now(); state.dirty = false;
+    clearDraft(state.item.id);
+    refreshStats();
+    return true;
+  }catch(e){ toast("网络错误，已存本地草稿", true); return false; }
+}
+
+/* ---------------- 导航 ---------------- */
+function resetState(item){
+  const l = item.label;
+  const draft = loadDraft(item.id);
+  const base = {
+    item,
+    has_emotion: l ? l.has_emotion : true,
+    scores: l ? {...l.scores} : Object.fromEntries(LABELS.map(k=>[k,0])),
+    stance: l ? l.stance : "sincere",
+    ambiguous: l ? l.ambiguous : false,
+    notes: l ? (l.notes||"") : "",
+    activeLabel: "joy",
+    t0: Date.now(),
+    dirty: false,
+    prevDwell: l ? l.dwell_ms : 0
+  };
+  if(draft && (!l || draft.ts > Date.parse(l.labeled_at || 0))){   // 草稿更新
+    Object.assign(base, {has_emotion:draft.has_emotion, scores:{...base.scores,...draft.scores},
+                         stance:draft.stance, ambiguous:draft.ambiguous, notes:draft.notes});
+  }
+  state = base; curId = item.id; render();
+}
+
+async function loadNext(){
+  const r = await fetch(`/api/next?annotator=${encodeURIComponent(ANNOTATOR)}&after=${curId}`);
+  const d = await r.json();
+  if(!d.item){ $("#img").style.display="none"; $("#empty").style.display="block";
+               $("#empty").textContent = "全部标完了 🎉  可以导出 JSONL 了"; 
+               $("#meta").textContent = ""; return; }
+  if(state) history.push(state.item.id);
+  resetState(d.item);
+}
+
+async function goPrev(){
+  if(state) await postLabel(true);
+  const target = history.pop();
+  if(!target){ toast("没有上一张了"); return; }
+  const r = await fetch(`/api/prev?annotator=${encodeURIComponent(ANNOTATOR)}&before=${curId+1}`);
+  const d = await r.json();
+  if(!d.item){ toast("没有上一张了"); return; }
+  resetState(d.item);
+}
+
+async function skip(){
+  if(!state) return;
+  const body = {annotator: ANNOTATOR, image_id: state.item.id, skipped: true,
+                has_emotion:false, scores:Object.fromEntries(LABELS.map(k=>[k,0])),
+                stance:"uncertain", ambiguous:true, notes:"skipped",
+                dwell_ms: Math.min(Date.now()-state.t0, 600000)};
+  await fetch("/api/label", {method:"POST", headers:{"Content-Type":"application/json"},
+                             body: JSON.stringify(body)});
+  clearDraft(state.item.id);
+  history.push(state.item.id);
+  await loadNext();
+}
+
+async function next(){
+  if(!state) return;
+  if(!isComplete()){ toast("有情绪时至少给一类 ≥25 分", true); return; }
+  const ok = await postLabel(true);
+  if(!ok) return;
+  clearTimeout(saveTimer);
+  await loadNext();
+}
+
+/* ---------------- 统计 ---------------- */
+async function refreshStats(){
+  const r = await fetch(`/api/stats?annotator=${encodeURIComponent(ANNOTATOR)}`);
+  const d = await r.json();
+  $("#s-done").textContent = d.done;
+  $("#s-total").textContent = d.total;
+  $("#s-yes").textContent = d.has_emotion;
+  $("#s-no").textContent = d.no_emotion;
+  $("#s-skip").textContent = d.skipped;
+  $("#s-avg").textContent = d.avg_seconds;
+  $("#s-bar").style.width = (d.total ? (d.done / d.total * 100) : 0) + "%";
+}
+
+/* ---------------- 事件 ---------------- */
+function toast(msg, err){
+  const t = $("#toast");
+  t.textContent = msg; t.className = "show" + (err ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=> t.className = "", 2200);
+}
+
+$("#t-has").onclick = toggleHas;
+$("#t-ambiguous").onclick = toggleAmbiguous;
+document.querySelectorAll("#stance .toggle").forEach(el => el.onclick = () => setStance(el.dataset.v));
+$("#btn-next").onclick = next;
+$("#btn-skip").onclick = skip;
+$("#btn-prev").onclick = goPrev;
+$("#notes").oninput = e => { state.notes = e.target.value; state.dirty = true; scheduleSave(); };
+
+document.addEventListener("keydown", e => {
+  if(e.target.tagName === "INPUT"){ if(e.key === "Enter") e.target.blur(); return; }
+  if(e.metaKey || e.ctrlKey || e.altKey) return;
+  const idx = LABELS.indexOf(state.activeLabel);
+  const k = e.key;
+  if(k >= "1" && k <= "5"){ e.preventDefault(); setScore(state.activeLabel, LEVELS[Number(k)-1]); return; }
+  if(k === "ArrowDown"){ e.preventDefault(); setActive(LABELS[(idx+1) % 6]); return; }
+  if(k === "ArrowUp"){ e.preventDefault(); setActive(LABELS[(idx+5) % 6]); return; }
+  const direct = {q:0,w:1,e:2,r:3,t:4,y:5};
+  if(direct[k.toLowerCase()] !== undefined){ e.preventDefault(); setActive(LABELS[direct[k.toLowerCase()]]); return; }
+  if(k === " "){ e.preventDefault(); next(); return; }
+  if(k.toLowerCase() === "s"){ e.preventDefault(); skip(); return; }
+  if(k.toLowerCase() === "z"){ e.preventDefault(); goPrev(); return; }
+  if(k.toLowerCase() === "h"){ e.preventDefault(); toggleHas(); return; }
+  if(k.toLowerCase() === "a"){ e.preventDefault(); toggleAmbiguous(); return; }
+  if(k === "6"){ setStance("sincere"); return; }
+  if(k === "7"){ setStance("ironic"); return; }
+  if(k === "8"){ setStance("uncertain"); return; }
+  if(k.toLowerCase() === "n"){ e.preventDefault(); $("#notes").focus(); return; }
+});
+
+window.addEventListener("beforeunload", () => { saveDraft(); });
+
+/* ---------------- 启动 ---------------- */
+buildLabels();
+refreshStats();
+loadNext().then(() => refreshStats());
+setInterval(refreshStats, 30000);
+</script>
+</body>
+</html>

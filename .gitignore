@@ -1,8 +1,12 @@
 data/images/*
-data/labels/*
-!data/*/.gitkeep
+data/frames/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/shot-*.png
+data/shot-*.jpg
+logs/
 .venv/
 __pycache__/
 *.pyc
 .env
-runs/
