@@ -33,7 +33,7 @@ FRAMES = DATA / "frames"
 DB_PATH = DATA / "labeler.db"
 STATIC = Path(__file__).resolve().parent / "static"
 SCHEMA_VERSION = "1.1"
-PROMPT_VERSION = "rubric-v0"
+PROMPT_VERSION = "palette-v1"
 LABELS = ["joy", "sadness", "anger", "fear", "disgust", "surprise"]
 LEVELS = [0, 25, 50, 75, 100]
 
@@ -359,7 +359,8 @@ async def save_label(request: Request, _user: str = Depends(auth)):
               surprise=excluded.surprise, stance=excluded.stance,
               ambiguous=excluded.ambiguous, notes=excluded.notes,
               dwell_ms=labels.dwell_ms + excluded.dwell_ms,
-              skipped=excluded.skipped, labeled_at=excluded.labeled_at
+              skipped=excluded.skipped, labeled_at=excluded.labeled_at,
+              schema_version=excluded.schema_version, prompt_version=excluded.prompt_version
             """,
             (image_id, annotator, int(clean["has_emotion"]),
              *[clean["scores"][k] for k in LABELS],
