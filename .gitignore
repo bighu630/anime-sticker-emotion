@@ -10,3 +10,9 @@ logs/
 __pycache__/
 *.pyc
 .env
+node_modules/
+.wrangler/
+.dev.vars
+worker-configuration.d.ts
+dist/
+*.tsbuildinfo
