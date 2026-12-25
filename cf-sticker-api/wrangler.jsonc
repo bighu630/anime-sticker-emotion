@@ -14,5 +14,8 @@
   "r2_buckets": [
     { "binding": "IMAGES", "bucket_name": "sticker-emotion-images" }
   ],
+  "vectorize": [
+    { "binding": "VECTORS", "index_name": "sticker-emotion-vectors" }
+  ],
   "vars": { "AI_MODEL": "gpt-6.2-sol" }
 }

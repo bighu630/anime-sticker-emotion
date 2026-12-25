@@ -1,17 +1,23 @@
 import { ADMIN_DISABLED_HTML, ADMIN_HTML } from "./admin";
+import {
+  DIMS,
+  type Scores,
+  VECTORIZE_INDEX_NAME,
+  deleteStickerVectors,
+  nearestViaVectorize,
+  syncD1ToVectorize,
+  upsertStickerVectors,
+} from "./vectorize";
 
 type Env = {
   DB: D1Database;
   IMAGES: R2Bucket;
+  VECTORS?: Vectorize;
   KKAI_GPT_API_KEY: string;
   API_TOKEN: string;
   ADMIN_TOKEN?: string;
   AI_MODEL?: string;
 };
-
-const DIMS = ["joy", "sadness", "anger", "fear", "disgust", "surprise"] as const;
-type Dim = (typeof DIMS)[number];
-type Scores = Record<Dim, number>;
 const LEVELS = new Set([0, 25, 50, 75, 100]);
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_FRAME_BYTES = 1024 * 1024;
@@ -168,6 +174,16 @@ async function adminUpdate(request: Request, env: Env, id: string): Promise<Resp
   if (!sets.length) return json(rowToSticker(current));
   await env.DB.prepare(`UPDATE stickers SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, id).run();
   const updated = await env.DB.prepare("SELECT * FROM stickers WHERE id = ?").bind(id).first<Record<string, unknown>>();
+  if (updated) {
+    if (Boolean(updated.disabled)) {
+      if ("disabled" in payload) await deleteStickerVectors(env, [id]);
+    } else if ("scores" in payload || "disabled" in payload) {
+      try {
+        const updatedScores = parseScores(JSON.parse(String(updated.scores_json || "{}")));
+        if (updatedScores) await upsertStickerVectors(env, [{ id, scores: updatedScores }]);
+      } catch {}
+    }
+  }
   return json(updated ? rowToSticker(updated) : { error: "not_found" }, updated ? 200 : 404);
 }
 
@@ -178,6 +194,7 @@ async function adminDelete(env: Env, id: string): Promise<Response> {
   if (!result.success) return json({ error: "delete_failed" }, 500);
   try { await env.IMAGES.delete(row.object_key); }
   catch (error) { console.error(JSON.stringify({ event: "r2_delete_failed", id, key: row.object_key, error: error instanceof Error ? error.message : String(error) })); }
+  await deleteStickerVectors(env, [id]);
   return json({ deleted: true, id });
 }
 
@@ -230,7 +247,54 @@ async function adminReanalyze(request: Request, env: Env): Promise<Response> {
       .bind(JSON.stringify(result.scores), result.hasEmotion ? 1 : 0, result.stance, result.ambiguous ? 1 : 0, result.notes, JSON.stringify(result.evidence), String(row.id));
   });
   await env.DB.batch(statements);
+  const activeVectors = rows
+    .map((row, index) => ({ row, scores: scored[index].scores }))
+    .filter(({ row }) => !Boolean(row.disabled))
+    .map(({ row, scores }) => ({ id: String(row.id), scores }));
+  const disabledIds = rows.filter((row) => Boolean(row.disabled)).map((row) => String(row.id));
+  if (activeVectors.length) await upsertStickerVectors(env, activeVectors);
+  if (disabledIds.length) await deleteStickerVectors(env, disabledIds);
   return json({ updated: rows.length, items: rows.map((row, index) => ({ id: row.id, ...scored[index] })) });
+}
+
+async function adminVectorizeStatus(env: Env): Promise<Response> {
+  const counts = await env.DB
+    .prepare("SELECT SUM(CASE WHEN disabled = 0 THEN 1 ELSE 0 END) AS active_n, SUM(CASE WHEN disabled = 1 THEN 1 ELSE 0 END) AS disabled_n FROM stickers")
+    .first<{ active_n: number | null; disabled_n: number | null }>();
+  const d1Active = Number(counts?.active_n || 0);
+  const d1Disabled = Number(counts?.disabled_n || 0);
+  if (!env.VECTORS) {
+    return json({ bound: false, index_name: VECTORIZE_INDEX_NAME, d1_active_count: d1Active, d1_disabled_count: d1Disabled, vectorize: null });
+  }
+  try {
+    const info = await env.VECTORS.describe();
+    return json({ bound: true, index_name: VECTORIZE_INDEX_NAME, d1_active_count: d1Active, d1_disabled_count: d1Disabled, vectorize: info });
+  } catch (error) {
+    return json({
+      bound: true,
+      index_name: VECTORIZE_INDEX_NAME,
+      d1_active_count: d1Active,
+      d1_disabled_count: d1Disabled,
+      vectorize: null,
+      vectorize_error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function adminVectorizeSync(request: Request, env: Env): Promise<Response> {
+  if (!env.VECTORS) return json({ error: "vectorize_not_bound" }, 503);
+  let payload: Record<string, unknown> = {};
+  const rawBody = (await request.text()).trim();
+  if (rawBody) {
+    try { payload = JSON.parse(rawBody) as Record<string, unknown>; }
+    catch { return json({ error: "invalid_json" }, 400); }
+  }
+  const limit = typeof payload.limit === "number" && Number.isFinite(payload.limit) ? payload.limit : undefined;
+  const offset = typeof payload.offset === "number" && Number.isFinite(payload.offset) ? payload.offset : undefined;
+  const all = typeof payload.all === "boolean" ? payload.all : undefined;
+  const purgeDisabled = typeof payload.purge_disabled === "boolean" ? payload.purge_disabled : undefined;
+  const result = await syncD1ToVectorize(env, parseScores, { limit, offset, all, purgeDisabled });
+  return json(result);
 }
 
 function parseScores(value: unknown): Scores | null {
@@ -417,19 +481,25 @@ async function upload(request: Request, env: Env): Promise<Response> {
     await env.IMAGES.delete(objectKey);
     throw error;
   }
+  await upsertStickerVectors(env, [{ id, scores: scored.scores }]);
   return json({ id, duplicate: false, sha256, media_type: contentType, animated, frame_count: frames.length, tg_file_id: telegram[0], tg_file_unique_id: telegram[1], tg_sticker_set_name: telegram[2], ...scored }, 201);
 }
 
-async function nearest(request: Request, env: Env): Promise<Response> {
-  const payload = await request.json() as { scores?: unknown; n?: unknown; exclude_ids?: unknown };
-  const scores = parseScores(payload.scores);
-  if (!scores) return json({ error: "scores须包含六个维度，取值为0/25/50/75/100" }, 400);
-  const n = Number(payload.n ?? 10);
-  if (!Number.isInteger(n) || n < 1 || n > 10) return json({ error: "n须为1到10的整数" }, 400);
-  const exclude = Array.isArray(payload.exclude_ids) ? payload.exclude_ids.filter((v): v is string => typeof v === "string").slice(0, 100) : [];
-  const placeholders = exclude.map(() => "?").join(",");
+function formatNearestResult(row: Record<string, unknown>, scores: Scores, distance: number) {
+  return {
+    id: row.id, sha256: row.sha256,
+    scores, has_emotion: Boolean(row.has_emotion), stance: row.stance,
+    ambiguous: Boolean(row.ambiguous), notes: row.notes, evidence: JSON.parse(String(row.evidence_json || "[]")),
+    tg_file_id: row.tg_file_id, tg_file_unique_id: row.tg_file_unique_id, tg_sticker_set_name: row.tg_sticker_set_name, tg_emoji: row.tg_emoji,
+    created_at: row.created_at, distance,
+    content_type: row.content_type, image_url: `/api/images/${row.id}`,
+  };
+}
+
+async function nearestViaD1(scores: Scores, n: number, exclude: string[], env: Env) {
+  const filterInSql = exclude.length > 0 && exclude.length <= 80;
   const conditions = ["disabled = 0"];
-  if (exclude.length) conditions.push(`id NOT IN (${placeholders})`);
+  if (filterInSql) conditions.push(`id NOT IN (${exclude.map(() => "?").join(",")})`);
   const sql = `SELECT id, sha256, object_key, content_type, size_bytes, scores_json, has_emotion, stance, ambiguous, notes, evidence_json, tg_file_id, tg_file_unique_id, tg_sticker_set_name, tg_emoji, created_at,
     ((CAST(json_extract(scores_json,'$.joy') AS REAL)-?)*(CAST(json_extract(scores_json,'$.joy') AS REAL)-?) +
      (CAST(json_extract(scores_json,'$.sadness') AS REAL)-?)*(CAST(json_extract(scores_json,'$.sadness') AS REAL)-?) +
@@ -440,16 +510,43 @@ async function nearest(request: Request, env: Env): Promise<Response> {
     FROM stickers WHERE ${conditions.join(" AND ")} ORDER BY distance_squared ASC, created_at DESC LIMIT ?`;
   const binds: (string | number)[] = [];
   for (const d of DIMS) binds.push(scores[d], scores[d]);
-  binds.push(...exclude, n);
+  if (filterInSql) binds.push(...exclude);
+  binds.push(filterInSql ? n : n + exclude.length);
   const { results } = await env.DB.prepare(sql).bind(...binds).all<Record<string, unknown>>();
-  return json({ query: scores, metric: "euclidean_6d_raw", results: results.map((row) => ({
-    id: row.id, sha256: row.sha256,
-    scores: JSON.parse(String(row.scores_json)), has_emotion: Boolean(row.has_emotion), stance: row.stance,
-    ambiguous: Boolean(row.ambiguous), notes: row.notes, evidence: JSON.parse(String(row.evidence_json)),
-    tg_file_id: row.tg_file_id, tg_file_unique_id: row.tg_file_unique_id, tg_sticker_set_name: row.tg_sticker_set_name, tg_emoji: row.tg_emoji,
-    created_at: row.created_at, distance: Math.sqrt(Number(row.distance_squared)),
-    content_type: row.content_type, image_url: `/api/images/${row.id}`,
-  })) });
+  const excludeSet = filterInSql ? null : new Set(exclude);
+  const filtered = excludeSet ? results.filter((row) => !excludeSet.has(String(row.id))).slice(0, n) : results;
+  return filtered.map((row) => formatNearestResult(row, JSON.parse(String(row.scores_json)), Math.sqrt(Number(row.distance_squared))));
+}
+
+async function nearest(request: Request, env: Env): Promise<Response> {
+  let payload: { scores?: unknown; n?: unknown; exclude_ids?: unknown };
+  try { payload = await request.json() as { scores?: unknown; n?: unknown; exclude_ids?: unknown }; }
+  catch { return json({ error: "invalid_json" }, 400); }
+  const scores = parseScores(payload.scores);
+  if (!scores) return json({ error: "scores须包含六个维度，取值为0/25/50/75/100" }, 400);
+  const n = Number(payload.n ?? 10);
+  if (!Number.isInteger(n) || n < 1 || n > 10) return json({ error: "n须为1到10的整数" }, 400);
+  const exclude = Array.isArray(payload.exclude_ids) ? payload.exclude_ids.filter((v): v is string => typeof v === "string").slice(0, 100) : [];
+
+  const vectorResults = await nearestViaVectorize(scores, n, exclude, env, parseScores);
+  if (vectorResults) {
+    return json(
+      {
+        query: scores,
+        metric: "euclidean_6d_raw",
+        results: vectorResults.map(({ row, scores: rowScores, distance }) => formatNearestResult(row, rowScores, distance)),
+      },
+      200,
+      { "x-search-engine": "vectorize" },
+    );
+  }
+
+  const d1Results = await nearestViaD1(scores, n, exclude, env);
+  return json(
+    { query: scores, metric: "euclidean_6d_raw", results: d1Results },
+    200,
+    { "x-search-engine": "d1-fallback" },
+  );
 }
 
 async function getImage(request: Request, env: Env, id: string, allowDisabled = false): Promise<Response> {
@@ -476,12 +573,21 @@ export default {
       if (!(await adminAuthorized(request, env))) return json({ error: "unauthorized" }, 401);
       return getImage(request, env, adminImagePath[1], true);
     }
-    if (url.pathname === "/api/admin/stickers" || url.pathname === "/api/admin/upload" || url.pathname === "/api/admin/reanalyze" || url.pathname.startsWith("/api/admin/stickers/")) {
+    if (
+      url.pathname === "/api/admin/stickers" ||
+      url.pathname === "/api/admin/upload" ||
+      url.pathname === "/api/admin/reanalyze" ||
+      url.pathname === "/api/admin/vectorize/status" ||
+      url.pathname === "/api/admin/vectorize/sync" ||
+      url.pathname.startsWith("/api/admin/stickers/")
+    ) {
       if (!(await adminAuthorized(request, env))) return json({ error: "unauthorized" }, 401);
       try {
         if (url.pathname === "/api/admin/stickers" && request.method === "GET") return adminList(request, env);
         if (url.pathname === "/api/admin/upload" && request.method === "POST") return upload(request, env);
         if (url.pathname === "/api/admin/reanalyze" && request.method === "POST") return adminReanalyze(request, env);
+        if (url.pathname === "/api/admin/vectorize/status" && request.method === "GET") return adminVectorizeStatus(env);
+        if (url.pathname === "/api/admin/vectorize/sync" && request.method === "POST") return adminVectorizeSync(request, env);
         const stickerPath = url.pathname.match(/^\/api\/admin\/stickers\/([0-9a-f-]{36})$/i);
         if (stickerPath) {
           const id = stickerPath[1];

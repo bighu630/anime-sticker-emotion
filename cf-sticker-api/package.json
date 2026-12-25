@@ -6,7 +6,9 @@
     "dev": "wrangler dev --local",
     "types": "wrangler types",
     "deploy": "wrangler deploy",
-    "db:local": "wrangler d1 migrations apply DB --local"
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "typecheck": "tsc --noEmit --target es2022 --lib es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck --types @cloudflare/workers-types src/index.ts src/admin.ts src/vectorize.ts",
+    "test": "node --test test/vectorize.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261210.1",

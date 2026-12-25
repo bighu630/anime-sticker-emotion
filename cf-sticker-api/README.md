@@ -1,6 +1,6 @@
 # Cloudflare sticker emotion API
 
-The Worker uses D1 for searchable metadata and Telegram sticker identifiers, and R2 for original media bytes. Upload waits for KKAI VLM scoring before committing either record; exact SHA-256 duplicates are returned without another model call. `/api/nearest` ranks six-dimensional score vectors by raw Euclidean distance and returns protected URLs for the original media.
+The Worker uses D1 for metadata/deduplication/admin queries, R2 for original media bytes, and **Cloudflare Vectorize** (`sticker-emotion-vectors`, 6-dimensional `euclidean` index) for nearest-neighbor search. Upload, score edits, reanalyze, disable/enable, and delete keep Vectorize in sync automatically. `/api/nearest` queries Vectorize by raw 6D Euclidean distance (with response header `x-search-engine: vectorize`, falling back to D1 with `x-search-engine: d1-fallback` only if the index is unbound/unbackfilled or cannot satisfy large `exclude_ids`) and returns protected URLs for the original media.
 
 ## Endpoints
 
@@ -81,6 +81,8 @@ Errors use `{ "error": "..." }` with HTTP 400 for invalid input, 401 for missing
 - `POST /api/admin/upload`：上传新表情并调用 AI 评分（multipart 约同 `/api/upload`）。
 - `POST /api/admin/reanalyze`：批量重新分析已入库表情。JSON body `{ "ids": [...], "frames": { "<id>": [{ "type": "image/jpeg", "data": "data:image/jpeg;base64,..." }] } }`；每批最多 10 张，多个表情图片在同一个 AI 请求中共享一份评分提示词，返回同顺序 JSON 数组；WebM 必须由客户端提供 2–5 张抽帧，GIF/动画 WebP 可选提供抽帧。
 - `GET /api/admin/images/{id}`：读取受保护的原图/动图（管理台用 fetch + blob 显示）。
+- `GET /api/admin/vectorize/status`：查看 D1 启用/停用数量与 Vectorize 索引状态（`vectorCount`、`dimensions`、`processedUpToDatetime`）。
+- `POST /api/admin/vectorize/sync`：将 D1 中已入库的启用表情批量同步（upsert）到 Cloudflare Vectorize，并清理已停用表情的向量。可选 JSON body `{ "limit": 500, "offset": 0, "all": true, "purge_disabled": true }`；默认无 body 时单次最多同步 20 批（10,000 条），超过时按返回的 `next_offset` 续跑直到 `done: true`。
 
 管理页支持列表搜索、分页浏览、缩略图预览、编辑评分/备注/证据/Telegram 信息、上传新表情、停用/启用、删除表情；操作后保持当前滚动位置和选择状态。动图上传时需提供 2–5 张按时间排序的 JPEG 帧。
 
@@ -94,6 +96,26 @@ Use Node.js 22.18+ and npm. In this directory:
 4. Create `.dev.vars` (ignored) containing `API_TOKEN=<long-random-local-token>` and `KKAI_GPT_API_KEY=<existing-key>`.
 5. `npm run dev`
 
-Check `wrangler.jsonc` and the exact package versions before deployment. The checked-in D1 ID points to the current deployment; for your own environment, provision a D1 database and R2 bucket, update the database ID, then apply the migration remotely before deploying. Set production secrets with `npx wrangler secret put API_TOKEN` and `npx wrangler secret put KKAI_GPT_API_KEY`; don't put keys in `vars` or commit `.dev.vars`.
+## Vectorize provisioning & backfill
+
+Cloudflare Vectorize is included on the Workers Free plan (up to 5M stored vector dimensions and 30M queried vector dimensions/month; at 6 dimensions per sticker, 5M dimensions fits ~833k stickers).
+
+Before first deployment (one-time index creation):
+
+```sh
+npx wrangler vectorize create sticker-emotion-vectors --dimensions=6 --metric=euclidean
+npx wrangler deploy
+```
+
+Then backfill existing D1 stickers into Vectorize and verify:
+
+```sh
+curl -sS -X POST "$BASE_URL/api/admin/vectorize/sync" -H "x-admin-token: $ADMIN_TOKEN"
+curl -sS "$BASE_URL/api/admin/vectorize/status" -H "x-admin-token: $ADMIN_TOKEN"
+```
+
+Verify `/api/nearest` responds with header `x-search-engine: vectorize`.
+
+Check `wrangler.jsonc` and the exact package versions before deployment. The checked-in D1 ID points to the current deployment; for your own environment, provision a D1 database, R2 bucket, and Vectorize index (`--dimensions=6 --metric=euclidean`), update `wrangler.jsonc`, then apply the migration remotely before deploying. Set production secrets with `npx wrangler secret put API_TOKEN`, `npx wrangler secret put ADMIN_TOKEN`, and `npx wrangler secret put KKAI_GPT_API_KEY`; don't put keys in `vars` or commit `.dev.vars`.
 
 Before production, place the service behind Cloudflare Access or issue a separate strong API token to authorized bot/services. Restrict CORS to known callers when browser access is needed. Do not expose `tg_file_id` as an unauthenticated endpoint.
