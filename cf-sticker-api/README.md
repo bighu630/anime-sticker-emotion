@@ -1,6 +1,6 @@
 # Cloudflare sticker emotion API
 
-The Worker uses D1 for metadata/deduplication/admin queries, R2 for original media bytes, and **Cloudflare Vectorize** (`sticker-emotion-vectors`, 6-dimensional `euclidean` index) for nearest-neighbor search. Upload, score edits, reanalyze, disable/enable, and delete keep Vectorize in sync automatically. `/api/nearest` queries Vectorize by raw 6D Euclidean distance (with response header `x-search-engine: vectorize`, falling back to D1 with `x-search-engine: d1-fallback` only if the index is unbound/unbackfilled or cannot satisfy large `exclude_ids`) and returns protected URLs for the original media.
+The Worker uses D1 for metadata/deduplication/admin queries, R2 for original media bytes, and **Cloudflare Vectorize** (`sticker-emotion-vectors`, 32-dimensional `euclidean` index storing the 6 emotion scores zero-padded to meet Vectorize's 32-dimension minimum) for nearest-neighbor search. Upload, score edits, reanalyze, disable/enable, and delete keep Vectorize in sync automatically. `/api/nearest` queries Vectorize by raw 6D Euclidean distance (with response header `x-search-engine: vectorize`, falling back to D1 with `x-search-engine: d1-fallback` only if the index is unbound/unbackfilled or cannot satisfy large `exclude_ids`) and returns protected URLs for the original media.
 
 ## Endpoints
 
@@ -103,7 +103,7 @@ Cloudflare Vectorize is included on the Workers Free plan (up to 5M stored vecto
 Before first deployment (one-time index creation):
 
 ```sh
-npx wrangler vectorize create sticker-emotion-vectors --dimensions=6 --metric=euclidean
+npx wrangler vectorize create sticker-emotion-vectors --dimensions=32 --metric=euclidean
 npx wrangler deploy
 ```
 
@@ -116,6 +116,6 @@ curl -sS "$BASE_URL/api/admin/vectorize/status" -H "x-admin-token: $ADMIN_TOKEN"
 
 Verify `/api/nearest` responds with header `x-search-engine: vectorize`.
 
-Check `wrangler.jsonc` and the exact package versions before deployment. The checked-in D1 ID points to the current deployment; for your own environment, provision a D1 database, R2 bucket, and Vectorize index (`--dimensions=6 --metric=euclidean`), update `wrangler.jsonc`, then apply the migration remotely before deploying. Set production secrets with `npx wrangler secret put API_TOKEN`, `npx wrangler secret put ADMIN_TOKEN`, and `npx wrangler secret put KKAI_GPT_API_KEY`; don't put keys in `vars` or commit `.dev.vars`.
+Check `wrangler.jsonc` and the exact package versions before deployment. The checked-in D1 ID points to the current deployment; for your own environment, provision a D1 database, R2 bucket, and Vectorize index (`--dimensions=32 --metric=euclidean`; 6D scores are zero-padded), update `wrangler.jsonc`, then apply the migration remotely before deploying. Set production secrets with `npx wrangler secret put API_TOKEN`, `npx wrangler secret put ADMIN_TOKEN`, and `npx wrangler secret put KKAI_GPT_API_KEY`; don't put keys in `vars` or commit `.dev.vars`.
 
 Before production, place the service behind Cloudflare Access or issue a separate strong API token to authorized bot/services. Restrict CORS to known callers when browser access is needed. Do not expose `tg_file_id` as an unauthenticated endpoint.

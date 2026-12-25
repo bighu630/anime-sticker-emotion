@@ -3,7 +3,11 @@ export type Dim = (typeof DIMS)[number];
 export type Scores = Record<Dim, number>;
 
 export const VECTORIZE_INDEX_NAME = "sticker-emotion-vectors";
+// Cloudflare Vectorize requires 32–1536 dimensions. The 6 emotion scores are
+// stored in the first 6 positions and zero-padded; Euclidean distance is unchanged.
+export const VECTORIZE_DIMENSIONS = 32;
 export const VECTORIZE_MAX_UPSERT_BATCH = 1000;
+export const VECTORIZE_MAX_DELETE_BATCH = 100;
 const D1_IN_CHUNK_SIZE = 90;
 const VECTORIZE_HIGH_PRECISION_MAX_TOPK = 50;
 const VECTORIZE_MAX_TOPK = 100;
@@ -25,7 +29,9 @@ export type HydratedNearestRow = {
 };
 
 export function scoresToVector(scores: Scores): number[] {
-  return DIMS.map((d) => scores[d]);
+  const values = new Array<number>(VECTORIZE_DIMENSIONS).fill(0);
+  for (let i = 0; i < DIMS.length; i++) values[i] = scores[DIMS[i]];
+  return values;
 }
 
 export function euclideanDistance(a: Scores, b: Scores): number {
@@ -63,8 +69,8 @@ export async function upsertStickerVectors(env: VectorizeEnv, entries: VectorEnt
 export async function deleteStickerVectors(env: VectorizeEnv, ids: string[]): Promise<string[]> {
   if (!env.VECTORS || !ids.length) return [];
   const mutationIds: string[] = [];
-  for (let i = 0; i < ids.length; i += VECTORIZE_MAX_UPSERT_BATCH) {
-    const batch = ids.slice(i, i + VECTORIZE_MAX_UPSERT_BATCH);
+  for (let i = 0; i < ids.length; i += VECTORIZE_MAX_DELETE_BATCH) {
+    const batch = ids.slice(i, i + VECTORIZE_MAX_DELETE_BATCH);
     try {
       const mutation = await env.VECTORS.deleteByIds(batch);
       if (mutation?.mutationId) mutationIds.push(mutation.mutationId);
@@ -252,8 +258,7 @@ export async function syncD1ToVectorize(
         .all<{ id: string }>();
       if (!results.length) break;
       const ids = results.map((r) => String(r.id));
-      const mutation = await env.VECTORS.deleteByIds(ids);
-      if (mutation?.mutationId) mutationIds.push(mutation.mutationId);
+      mutationIds.push(...await deleteStickerVectors(env, ids));
       purgedDisabled += ids.length;
       disabledOffset += results.length;
       if (results.length < VECTORIZE_MAX_UPSERT_BATCH) break;

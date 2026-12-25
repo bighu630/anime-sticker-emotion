@@ -7,6 +7,7 @@ import {
   euclideanDistance,
   nearestViaVectorize,
   scoresToVector,
+  VECTORIZE_DIMENSIONS,
   syncD1ToVectorize,
   upsertStickerVectors,
 } from "../src/vectorize.ts";
@@ -83,7 +84,7 @@ function createFakeVectorize() {
     async describe() {
       return {
         vectorCount: store.size,
-        dimensions: 6,
+        dimensions: VECTORIZE_DIMENSIONS,
         processedUpToDatetime: new Date().toISOString(),
         processedUpToMutation: mutationCounter,
       };
@@ -124,7 +125,7 @@ function createFakeVectorize() {
 test("scoresToVector orders dimensions deterministically and euclideanDistance is exact", () => {
   const a: Scores = { joy: 75, sadness: 0, anger: 25, fear: 0, disgust: 0, surprise: 50 };
   const b: Scores = { joy: 50, sadness: 0, anger: 25, fear: 0, disgust: 0, surprise: 50 };
-  assert.deepEqual(scoresToVector(a), [75, 0, 25, 0, 0, 50]);
+  assert.deepEqual(scoresToVector(a), [75, 0, 25, 0, 0, 50, ...Array(VECTORIZE_DIMENSIONS - 6).fill(0)]);
   assert.equal(euclideanDistance(a, b), 25);
   assert.equal(euclideanDistance(a, a), 0);
 });
@@ -212,7 +213,7 @@ test("syncD1ToVectorize syncs active rows, skips invalid scores, and purges disa
   const db = createFakeD1(rows);
   const { index, store } = createFakeVectorize();
   // Pre-seed disabled vector to ensure sync purges it
-  await index.upsert([{ id: "d-1", values: [25, 0, 0, 0, 0, 0] }]);
+  await index.upsert([{ id: "d-1", values: scoresToVector({ joy: 25, sadness: 0, anger: 0, fear: 0, disgust: 0, surprise: 0 }) }]);
 
   const res = await syncD1ToVectorize({ DB: db, VECTORS: index }, parseScores, { limit: 2 });
   assert.equal(res.synced, 2);
@@ -221,7 +222,7 @@ test("syncD1ToVectorize syncs active rows, skips invalid scores, and purges disa
   assert.equal(res.done, true);
   assert.equal(res.next_offset, null);
   assert.deepEqual([...store.keys()].sort(), ["a-1", "a-2"]);
-  assert.deepEqual(store.get("a-2"), [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(store.get("a-2"), Array(VECTORIZE_DIMENSIONS).fill(0));
 });
 
 test("upsertStickerVectors and deleteStickerVectors handle empty/unbound and batch safely", async () => {
@@ -235,9 +236,14 @@ test("upsertStickerVectors and deleteStickerVectors handle empty/unbound and bat
     { id: "s1", scores: { joy: 25, sadness: 50, anger: 0, fear: 0, disgust: 0, surprise: 75 } },
   ]);
   assert.equal(upsertCalls.length, 1);
-  assert.deepEqual(store.get("s1"), [25, 50, 0, 0, 0, 75]);
+  assert.deepEqual(store.get("s1"), [25, 50, 0, 0, 0, 75, ...Array(VECTORIZE_DIMENSIONS - 6).fill(0)]);
 
   await deleteStickerVectors({ DB: db, VECTORS: index }, ["s1"]);
   assert.equal(deleteCalls.length, 1);
   assert.equal(store.has("s1"), false);
+
+  const manyIds = Array.from({ length: 150 }, (_, i) => `bulk-${i}`);
+  deleteCalls.length = 0;
+  await deleteStickerVectors({ DB: db, VECTORS: index }, manyIds);
+  assert.deepEqual(deleteCalls.map((batch) => batch.length), [100, 50]);
 });
